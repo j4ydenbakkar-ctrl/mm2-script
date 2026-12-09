@@ -1,0 +1,765 @@
+--[[
+    MM2 ESP + Role Check + Unload — v9 (translucent + cooler UI)
+    Executor: Solara / any Drawing-capable executor
+    ESP: Highlight outline (role-colored) + Box + Name/Role/Distance text
+]]
+
+print("[ESP] === v9 start ===")
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+local function step(name, fn)
+    local ok, err = pcall(fn)
+    if ok then print("[ESP] OK:", name)
+    else warn("[ESP] FAIL:", name, "->", err) end
+    return ok
+end
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local Config = {
+    Enabled = true,
+    ShowHighlight = true,
+    ShowBox = true,
+    ShowName = true,
+    ShowRole = true,
+    ShowDistance = true,
+    MaxDistance = 1500,
+    Colors = {
+        Murderer = Color3.fromRGB(255, 60, 60),
+        Sheriff  = Color3.fromRGB(60, 130, 255),
+        Hero     = Color3.fromRGB(255, 200, 60),
+        Innocent = Color3.fromRGB(60, 220, 100),
+        Default  = Color3.fromRGB(200, 200, 200),
+    },
+}
+
+local Palette = {
+    Bg      = Color3.fromRGB(14, 14, 22),
+    BgLight = Color3.fromRGB(22, 22, 34),
+    BgHover = Color3.fromRGB(32, 32, 48),
+    BgOn    = Color3.fromRGB(72, 60, 180),
+    Accent  = Color3.fromRGB(150, 130, 255),
+    Accent2 = Color3.fromRGB(100, 210, 255),
+    Text    = Color3.fromRGB(240, 240, 250),
+    TextDim = Color3.fromRGB(145, 145, 165),
+}
+
+local TRANSPARENCY = {
+    Main   = 0.15,
+    Header = 0.05,
+    Toggle = 0.35,
+    Slider = 0.35,
+    Footer = 0.15,
+    Glow   = 0.85,
+}
+
+local ESPObjects = {}
+local Connections = {}
+local CurrentRoles = {}
+local Camera = workspace.CurrentCamera
+
+local function track(c) table.insert(Connections, c); return c end
+local function getRoleColor(role) return Config.Colors[role] or Config.Colors.Default end
+
+-- ============================================================
+-- ROLE FETCH
+-- ============================================================
+local function fetchRoles()
+    local remote = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+    if not remote then return end
+    local ok, data = pcall(function() return remote:InvokeServer() end)
+    if ok and type(data) == "table" then
+        local newRoles = {}
+        for name, info in pairs(data) do
+            if type(info) == "table" and info.Role then
+                newRoles[name] = info.Role
+            end
+        end
+        if next(newRoles) then CurrentRoles = newRoles end
+    end
+end
+
+-- ============================================================
+-- ESP
+-- ============================================================
+local function createESP(player)
+    if player == LocalPlayer or ESPObjects[player] then return end
+    local d = {}
+
+    local okH = pcall(function()
+        d.Highlight = Instance.new("Highlight")
+        d.Highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        d.Highlight.OutlineTransparency = 0
+        d.Highlight.FillTransparency = 1
+        d.Highlight.Enabled = false
+        d.Highlight.Parent = workspace
+    end)
+    if not okH then d.Highlight = nil end
+
+    d.Box = Drawing.new("Square")
+    d.Box.Thickness = 1; d.Box.Transparency = 1; d.Box.Visible = false
+
+    d.Name = Drawing.new("Text")
+    d.Name.Size = 14; d.Name.Center = true; d.Name.Outline = true; d.Name.Visible = false
+
+    d.Role = Drawing.new("Text")
+    d.Role.Size = 12; d.Role.Center = true; d.Role.Outline = true; d.Role.Visible = false
+
+    d.Distance = Drawing.new("Text")
+    d.Distance.Size = 12; d.Distance.Center = true; d.Distance.Outline = true; d.Distance.Visible = false
+
+    ESPObjects[player] = d
+end
+
+local function removeESP(player)
+    local d = ESPObjects[player]
+    if not d then return end
+    if d.Highlight then pcall(function() d.Highlight:Destroy() end) end
+    pcall(function() d.Box:Remove() end)
+    pcall(function() d.Name:Remove() end)
+    pcall(function() d.Role:Remove() end)
+    pcall(function() d.Distance:Remove() end)
+    ESPObjects[player] = nil
+end
+
+local function updateESP()
+    for player, d in pairs(ESPObjects) do
+        local char = player.Character
+        local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+        local head = char and char:FindFirstChild("Head")
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+
+        local alive = hrp and head and hum and hum.Health > 0
+        local dist = alive and (Camera.CFrame.Position - hrp.Position).Magnitude or 0
+        local visible = Config.Enabled and alive and dist <= Config.MaxDistance
+
+        if not visible then
+            if d.Highlight then d.Highlight.Adornee = nil; d.Highlight.Enabled = false end
+            pcall(function() d.Box.Visible = false end)
+            pcall(function() d.Name.Visible = false end)
+            pcall(function() d.Role.Visible = false end)
+            pcall(function() d.Distance.Visible = false end)
+            continue
+        end
+
+        local roleName = CurrentRoles[player.Name] or "Unknown"
+        local color = getRoleColor(roleName)
+
+        if d.Highlight then
+            d.Highlight.Enabled = Config.ShowHighlight
+            d.Highlight.Adornee = Config.ShowHighlight and char or nil
+            d.Highlight.OutlineColor = color
+            d.Highlight.FillColor = color
+            d.Highlight.FillTransparency = 1
+        end
+
+        local sp, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+        if onScreen then
+            local hp = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+            local h = math.abs(sp.Y - hp.Y) * 1.6
+            if h < 8 then h = 60 end
+            local w = h * 0.5
+            local tx = sp.X - w / 2
+            local ty = sp.Y - h / 2
+
+            if Config.ShowBox then
+                pcall(function()
+                    d.Box.Visible = true
+                    d.Box.Size = Vector2.new(w, h)
+                    d.Box.Position = Vector2.new(tx, ty)
+                    d.Box.Color = color
+                end)
+            else pcall(function() d.Box.Visible = false end) end
+
+            if Config.ShowName then
+                pcall(function()
+                    d.Name.Visible = true
+                    d.Name.Text = player.Name
+                    d.Name.Position = Vector2.new(sp.X, ty - 18)
+                    d.Name.Color = color
+                end)
+            else pcall(function() d.Name.Visible = false end) end
+
+            if Config.ShowRole then
+                pcall(function()
+                    d.Role.Visible = true
+                    d.Role.Text = "[" .. roleName .. "]"
+                    d.Role.Position = Vector2.new(sp.X, ty - 34)
+                    d.Role.Color = color
+                end)
+            else pcall(function() d.Role.Visible = false end) end
+
+            if Config.ShowDistance then
+                pcall(function()
+                    d.Distance.Visible = true
+                    d.Distance.Text = string.format("[%d]", math.floor(dist))
+                    d.Distance.Position = Vector2.new(sp.X, ty + h + 4)
+                    d.Distance.Color = Config.Colors.Default
+                end)
+            else pcall(function() d.Distance.Visible = false end) end
+        else
+            pcall(function() d.Box.Visible = false end)
+            pcall(function() d.Name.Visible = false end)
+            pcall(function() d.Role.Visible = false end)
+            pcall(function() d.Distance.Visible = false end)
+        end
+    end
+end
+
+-- ============================================================
+-- UNLOAD
+-- ============================================================
+local function unloadScript()
+    for player in pairs(ESPObjects) do removeESP(player) end
+    for _, conn in pairs(Connections) do pcall(function() conn:Disconnect() end) end
+    Connections = {}
+    local gui = LocalPlayer.PlayerGui:FindFirstChild("MM2_ESP_UI")
+    if gui then gui:Destroy() end
+    print("[ESP] unloaded")
+end
+
+-- ============================================================
+-- LIFECYCLE
+-- ============================================================
+step("initial player ESP", function()
+    for _, p in ipairs(Players:GetPlayers()) do createESP(p) end
+end)
+track(Players.PlayerAdded:Connect(function(p) pcall(createESP, p) end))
+track(Players.PlayerRemoving:Connect(function(p) pcall(removeESP, p) end))
+
+task.spawn(function()
+    task.wait(2)
+    pcall(fetchRoles)
+end)
+
+local lastFetch = 0
+track(RunService.RenderStepped:Connect(function()
+    if workspace.CurrentCamera then Camera = workspace.CurrentCamera end
+    local now = tick()
+    if now - lastFetch > 0.25 then pcall(fetchRoles); lastFetch = now end
+    pcall(updateESP)
+end))
+
+step("render loop connected", function() end)
+
+-- ============================================================
+-- UI
+-- ============================================================
+local UI = {}
+
+step("create ScreenGui", function()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "MM2_ESP_UI"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    UI.ScreenGui = sg
+end)
+
+step("create Main", function()
+    local m = Instance.new("Frame")
+    m.Size = UDim2.new(0, 340, 0, 600)
+    m.Position = UDim2.new(0, 24, 0, 80)
+    m.BackgroundColor3 = Palette.Bg
+    m.BackgroundTransparency = TRANSPARENCY.Main
+    m.BorderSizePixel = 0
+    m.Active = true
+    m.ClipsDescendants = true
+    m.Parent = UI.ScreenGui
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 14); c.Parent = m
+    local s = Instance.new("UIStroke")
+    s.Color = Palette.Accent; s.Thickness = 1.5; s.Transparency = 0.2
+    s.Parent = m
+    UI.Main = m; UI.MainStroke = s
+end)
+
+step("create Glow", function()
+    local g = Instance.new("Frame")
+    g.Size = UDim2.new(0, 364, 0, 624)
+    g.Position = UI.Main.Position - UDim2.new(0, 12, 0, 12)
+    g.BackgroundColor3 = Palette.Accent
+    g.BackgroundTransparency = TRANSPARENCY.Glow
+    g.BorderSizePixel = 0
+    g.ZIndex = 0
+    g.Parent = UI.ScreenGui
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 22); c.Parent = g
+    UI.Glow = g
+    track(UI.Main:GetPropertyChangedSignal("Position"):Connect(function()
+        g.Position = UI.Main.Position - UDim2.new(0, 12, 0, 12)
+    end))
+end)
+
+step("create Header", function()
+    local h = Instance.new("Frame")
+    h.Size = UDim2.new(1, 0, 0, 52)
+    h.BackgroundColor3 = Palette.BgLight
+    h.BackgroundTransparency = TRANSPARENCY.Header
+    h.BorderSizePixel = 0
+    h.Active = true
+    h.Parent = UI.Main
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 14); c.Parent = h
+    local fix = Instance.new("Frame")
+    fix.Size = UDim2.new(1, 0, 0.5, 0)
+    fix.Position = UDim2.new(0, 0, 0.5, 0)
+    fix.BackgroundColor3 = Palette.BgLight
+    fix.BackgroundTransparency = TRANSPARENCY.Header
+    fix.BorderSizePixel = 0
+    fix.Parent = h
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, 0, 0, 3)
+    bar.BackgroundColor3 = Palette.Accent
+    bar.BorderSizePixel = 0
+    bar.Parent = h
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 14); bc.Parent = bar
+    UI.AccentBar = bar
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.new(0, 10, 0, 10)
+    dot.Position = UDim2.new(0, 16, 0, 21)
+    dot.BackgroundColor3 = Palette.Accent
+    dot.BorderSizePixel = 0
+    dot.Parent = h
+    local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(1, 0); dc.Parent = dot
+    local ds = Instance.new("UIStroke"); ds.Color = Palette.Accent2; ds.Thickness = 2; ds.Parent = dot
+    UI.Dot = dot; UI.DotStroke = ds
+
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -180, 0, 22)
+    t.Position = UDim2.new(0, 34, 0, 10)
+    t.BackgroundTransparency = 1
+    t.Text = "MM2 ESP"
+    t.TextColor3 = Palette.Text
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 16
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Parent = h
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, -180, 0, 14)
+    sub.Position = UDim2.new(0, 34, 0, 28)
+    sub.BackgroundTransparency = 1
+    sub.Text = "role check · live"
+    sub.TextColor3 = Palette.TextDim
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 11
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.Parent = h
+
+    local badge = Instance.new("Frame")
+    badge.Size = UDim2.new(0, 62, 0, 20)
+    badge.Position = UDim2.new(1, -100, 0, 16)
+    badge.BackgroundColor3 = Palette.Accent
+    badge.BackgroundTransparency = 0.72
+    badge.BorderSizePixel = 0
+    badge.Parent = h
+    local bcc = Instance.new("UICorner"); bcc.CornerRadius = UDim.new(1, 0); bcc.Parent = badge
+
+    local bl = Instance.new("TextLabel")
+    bl.Size = UDim2.new(1, 0, 1, 0)
+    bl.BackgroundTransparency = 1
+    bl.Text = "0 online"
+    bl.TextColor3 = Palette.Text
+    bl.Font = Enum.Font.GothamBold
+    bl.TextSize = 10
+    bl.Parent = badge
+    UI.CountLabel = bl
+
+    local min = Instance.new("TextButton")
+    min.Size = UDim2.new(0, 22, 0, 22)
+    min.Position = UDim2.new(1, -32, 0, 15)
+    min.BackgroundColor3 = Palette.BgHover
+    min.BackgroundTransparency = 0.2
+    min.Text = "–"
+    min.TextColor3 = Palette.Text
+    min.Font = Enum.Font.GothamBold
+    min.TextSize = 16
+    min.BorderSizePixel = 0
+    min.AutoButtonColor = false
+    min.Parent = h
+    local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 6); mc.Parent = min
+
+    UI.Header = h
+    UI.MinBtn = min
+end)
+
+step("create Body", function()
+    local b = Instance.new("ScrollingFrame")
+    b.Size = UDim2.new(1, -24, 0, 470)
+    b.Position = UDim2.new(0, 12, 0, 64)
+    b.BackgroundTransparency = 1
+    b.BorderSizePixel = 0
+    b.ScrollBarThickness = 4
+    b.ScrollBarImageColor3 = Palette.Accent
+    b.CanvasSize = UDim2.new(0, 0, 0, 0)
+    b.ScrollingDirection = Enum.ScrollingDirection.Y
+    b.Parent = UI.Main
+    local list = Instance.new("UIListLayout")
+    list.Padding = UDim.new(0, 6)
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Parent = b
+    track(list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        b.CanvasSize = UDim2.new(0, 0, 0, list.AbsoluteContentSize.Y + 12)
+    end))
+    UI.Body = b
+end)
+
+local function section(text)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, 0, 0, 18)
+    f.BackgroundTransparency = 1
+    f.Parent = UI.Body
+    local line = Instance.new("Frame")
+    line.Size = UDim2.new(1, 0, 0, 1)
+    line.Position = UDim2.new(0, 0, 0.5, 0)
+    line.BackgroundColor3 = Palette.BgHover
+    line.BorderSizePixel = 0
+    line.Parent = f
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 0, 1, 0)
+    lbl.AutomaticSize = Enum.AutomaticSize.X
+    lbl.Position = UDim2.new(0, 4, 0, 0)
+    lbl.BackgroundColor3 = Palette.Bg
+    lbl.BackgroundTransparency = TRANSPARENCY.Main
+    lbl.Text = "  " .. text .. "  "
+    lbl.TextColor3 = Palette.Accent
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.Parent = f
+end
+
+local function makeToggle(text, key)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = Config[key] and Palette.BgOn or Palette.BgLight
+    btn.BackgroundTransparency = TRANSPARENCY.Toggle
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.BorderSizePixel = 0
+    btn.Parent = UI.Body
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = btn
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Palette.Accent; stroke.Thickness = 1; stroke.Transparency = 1
+    stroke.Parent = btn
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Palette.Text
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = btn
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.new(0, 36, 0, 18)
+    pill.Position = UDim2.new(1, -48, 0.5, -9)
+    pill.BackgroundColor3 = Config[key] and Palette.Accent or Palette.BgHover
+    pill.BackgroundTransparency = 0.05
+    pill.BorderSizePixel = 0
+    pill.Parent = btn
+    local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(1, 0); pc.Parent = pill
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.Position = UDim2.new(0, Config[key] and 20 or 2, 0.5, -7)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = pill
+    local kc = Instance.new("UICorner"); kc.CornerRadius = UDim.new(1, 0); kc.Parent = knob
+
+    track(btn.MouseEnter:Connect(function()
+        TweenService:Create(stroke, TweenInfo.new(0.15), {Transparency = 0.3}):Play()
+    end))
+    track(btn.MouseLeave:Connect(function()
+        TweenService:Create(stroke, TweenInfo.new(0.15), {Transparency = 1}):Play()
+    end))
+    track(btn.MouseButton1Click:Connect(function()
+        Config[key] = not Config[key]
+        local on = Config[key]
+        TweenService:Create(pill, TweenInfo.new(0.15), {
+            BackgroundColor3 = on and Palette.Accent or Palette.BgHover
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            Position = UDim2.new(0, on and 20 or 2, 0.5, -7)
+        }):Play()
+        TweenService:Create(btn, TweenInfo.new(0.15), {
+            BackgroundColor3 = on and Palette.BgOn or Palette.BgLight
+        }):Play()
+    end))
+end
+
+local function makeSlider(text, key, minV, maxV, stepV, suffix)
+    suffix = suffix or ""
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, 0, 0, 54)
+    holder.BackgroundColor3 = Palette.BgLight
+    holder.BackgroundTransparency = TRANSPARENCY.Slider
+    holder.BorderSizePixel = 0
+    holder.Parent = UI.Body
+    local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0, 8); hc.Parent = holder
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -20, 0, 20)
+    lbl.Position = UDim2.new(0, 12, 0, 6)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text .. ": " .. tostring(Config[key]) .. suffix
+    lbl.TextColor3 = Palette.Text
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = holder
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -24, 0, 6)
+    bar.Position = UDim2.new(0, 12, 0, 36)
+    bar.BackgroundColor3 = Palette.BgHover
+    bar.BackgroundTransparency = 0.1
+    bar.BorderSizePixel = 0
+    bar.Parent = holder
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(1, 0); bc.Parent = bar
+
+    local ratio = (Config[key] - minV) / (maxV - minV)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(ratio, 0, 1, 0)
+    fill.BackgroundColor3 = Palette.Accent
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(1, 0); fc.Parent = fill
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.Position = UDim2.new(ratio, 0, 0.5, -7)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = bar
+    local knc = Instance.new("UICorner"); knc.CornerRadius = UDim.new(1, 0); knc.Parent = knob
+
+    local dragging = false
+    local function setFromX(x)
+        if bar.AbsoluteSize.X <= 0 then return end
+        local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+        local val = minV + (maxV - minV) * rel
+        val = math.floor(val / stepV + 0.5) * stepV
+        Config[key] = val
+        local r = (val - minV) / (maxV - minV)
+        fill.Size = UDim2.new(r, 0, 1, 0)
+        knob.Position = UDim2.new(r, 0, 0.5, -7)
+        lbl.Text = text .. ": " .. tostring(val) .. suffix
+    end
+
+    track(bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            setFromX(input.Position.X)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(input.Position.X)
+        end
+    end))
+end
+
+step("build sections", function()
+    section("ESP")
+    makeToggle("Enable ESP", "Enabled")
+    makeToggle("Highlight Outline", "ShowHighlight")
+    makeToggle("Box Outline", "ShowBox")
+    makeToggle("Show Name", "ShowName")
+    makeToggle("Show Role", "ShowRole")
+    makeToggle("Show Distance", "ShowDistance")
+
+    section("SETTINGS")
+    makeSlider("Max Distance", "MaxDistance", 50, 3000, 50, "m")
+
+    section("LEGEND")
+    local legend = Instance.new("Frame")
+    legend.Size = UDim2.new(1, 0, 0, 26)
+    legend.BackgroundTransparency = 1
+    legend.Parent = UI.Body
+
+    local ll = Instance.new("UIListLayout")
+    ll.FillDirection = Enum.FillDirection.Horizontal
+    ll.Padding = UDim.new(0, 6)
+    ll.SortOrder = Enum.SortOrder.LayoutOrder
+    ll.VerticalAlignment = Enum.VerticalAlignment.Center
+    ll.Parent = legend
+
+    for _, item in ipairs({
+        {"Murderer", "Murderer"},
+        {"Sheriff",  "Sheriff"},
+        {"Hero",     "Hero"},
+        {"Innocent", "Innocent"},
+    }) do
+        local chip = Instance.new("Frame")
+        chip.Size = UDim2.new(0, 76, 0, 22)
+        chip.BackgroundColor3 = Palette.BgLight
+        chip.BackgroundTransparency = TRANSPARENCY.Toggle
+        chip.BorderSizePixel = 0
+        chip.Parent = legend
+        local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 6); cc.Parent = chip
+
+        local dot = Instance.new("Frame")
+        dot.Size = UDim2.new(0, 8, 0, 8)
+        dot.Position = UDim2.new(0, 8, 0.5, -4)
+        dot.BackgroundColor3 = Config.Colors[item[2]]
+        dot.BorderSizePixel = 0
+        dot.Parent = chip
+        local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(1, 0); dc.Parent = dot
+
+        local cl = Instance.new("TextLabel")
+        cl.Size = UDim2.new(1, -22, 1, 0)
+        cl.Position = UDim2.new(0, 20, 0, 0)
+        cl.BackgroundTransparency = 1
+        cl.Text = item[1]
+        cl.TextColor3 = Palette.Text
+        cl.Font = Enum.Font.Gotham
+        cl.TextSize = 10
+        cl.TextXAlignment = Enum.TextXAlignment.Left
+        cl.Parent = chip
+    end
+end)
+
+step("create Footer", function()
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, -24, 0, 46)
+    f.Position = UDim2.new(0, 12, 1, -54)
+    f.BackgroundTransparency = 1
+    f.Parent = UI.Main
+
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 38)
+    b.BackgroundColor3 = Color3.fromRGB(190, 50, 60)
+    b.BackgroundTransparency = TRANSPARENCY.Footer
+    b.Text = "UNLOAD SCRIPT"
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    b.Parent = f
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = b
+
+    local us = Instance.new("UIStroke")
+    us.Color = Color3.fromRGB(255, 90, 100)
+    us.Thickness = 1
+    us.Transparency = 0.5
+    us.Parent = b
+
+    track(b.MouseEnter:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(220, 60, 70)}):Play()
+        TweenService:Create(us, TweenInfo.new(0.15), {Transparency = 0}):Play()
+    end))
+    track(b.MouseLeave:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(190, 50, 60)}):Play()
+        TweenService:Create(us, TweenInfo.new(0.15), {Transparency = 0.5}):Play()
+    end))
+    track(b.MouseButton1Click:Connect(unloadScript))
+
+    UI.Footer = f
+end)
+
+step("minimize handler", function()
+    local minimized = false
+    track(UI.MinBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        if minimized then
+            UI.Body.Visible = false
+            UI.Footer.Visible = false
+            TweenService:Create(UI.Main, TweenInfo.new(0.3, Enum.EasingStyle.Quart), {
+                Size = UDim2.new(0, 340, 0, 52)
+            }):Play()
+            UI.MinBtn.Text = "+"
+        else
+            TweenService:Create(UI.Main, TweenInfo.new(0.3, Enum.EasingStyle.Quart), {
+                Size = UDim2.new(0, 340, 0, 600)
+            }):Play()
+            UI.MinBtn.Text = "–"
+            task.delay(0.05, function()
+                UI.Body.Visible = true
+                UI.Footer.Visible = true
+            end)
+        end
+    end))
+end)
+
+step("drag handler", function()
+    local dragging, dragStart, startPos = false, nil, nil
+    track(UI.Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = UI.Main.Position
+            TweenService:Create(UI.MainStroke, TweenInfo.new(0.15), {Transparency = 0}):Play()
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            if dragging then
+                dragging = false
+                TweenService:Create(UI.MainStroke, TweenInfo.new(0.15), {Transparency = 0.2}):Play()
+            end
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStart
+            UI.Main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+end)
+
+step("keyboard toggle", function()
+    track(UserInputService.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if input.KeyCode == Enum.KeyCode.Insert then
+            UI.Main.Visible = not UI.Main.Visible
+            UI.Glow.Visible = UI.Main.Visible
+        end
+    end))
+end)
+
+step("animations", function()
+    task.spawn(function()
+        local t = 0
+        while UI.Main.Parent do
+            t = t + 0.02
+            local c = Color3.fromHSV((t * 0.15) % 1, 0.55, 1)
+            UI.AccentBar.BackgroundColor3 = c
+            UI.Dot.BackgroundColor3 = c
+            UI.DotStroke.Color = c
+            UI.MainStroke.Color = c
+            UI.Glow.BackgroundColor3 = c
+            task.wait(0.04)
+        end
+    end)
+
+    task.spawn(function()
+        while UI.Dot.Parent do
+            TweenService:Create(UI.DotStroke, TweenInfo.new(1, Enum
